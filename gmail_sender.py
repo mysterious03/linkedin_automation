@@ -1,7 +1,7 @@
 """
 Gmail Outreach Sender Module
 Handles position-specific dynamic email subjects, structured HTML/Plain email bodies,
-dynamic tech hook generation, SMTP SSL/STARTTLS negotiation, attachment MIME creation,
+AI-powered JD summarization, SMTP SSL/STARTTLS negotiation, attachment MIME creation,
 de-duplication, anti-throttling delay, and outreach logging.
 """
 
@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 
 from modules.database import is_already_contacted, add_history_record
 from modules.email_extractor import clean_job_description
-from resume_customizer import customize_resume
+from resume_customizer import customize_resume, call_llm_json
 
 load_dotenv()
 
@@ -64,6 +64,47 @@ def extract_jd_tech_hooks(job_description: str) -> str:
         return f"My extensive hands-on experience with {matched_techs[0]} aligns perfectly with the core requirements of this position."
     else:
         return "My hands-on background in full-lifecycle software development maps directly to your project goals."
+
+
+def summarize_jd_with_ai(job_description: str, target_role: str) -> str:
+    """
+    Uses the LLM to summarize the raw job description into 3-5 clean bullet points.
+    Falls back to a truncated cleaned version if the AI call fails.
+    """
+    if not job_description or job_description.strip() in ('', 'nan', 'N/A'):
+        return "N/A"
+
+    # Truncate input to avoid token overflows (keep first 1800 chars)
+    jd_input = job_description.strip()[:1800]
+
+    prompt = f"""
+You are a professional technical recruiter. Summarize the following job description for a {target_role} role into exactly 3 to 5 concise bullet points.
+
+Rules:
+- Each bullet must start with a dash and a space ("- ")
+- Focus only on: required skills/technologies, years of experience, location/remote, visa/work auth requirements, and key responsibilities
+- Omit marketing language, company branding, hashtags, and recruiter services
+- Keep each bullet under 15 words
+- Return ONLY the bullet points, nothing else
+
+Job Description:
+{jd_input}
+
+Return JSON: {{"summary": "- bullet1\n- bullet2\n- bullet3"}}
+"""
+    try:
+        res = call_llm_json(prompt)
+        if res and res.get("summary"):
+            return res["summary"].strip()
+    except Exception:
+        pass
+
+    # Fallback: clean and truncate raw JD
+    cleaned = clean_job_description(job_description)
+    if cleaned:
+        lines = [ln.strip() for ln in cleaned.split('\n') if ln.strip()][:5]
+        return '\n'.join(f'- {ln}' for ln in lines)
+    return job_description.strip()[:400]
 
 
 def generate_position_subject(target_role: str, candidate_name: str, job_description: str) -> str:
@@ -156,107 +197,119 @@ def send_gmail_outreach(
         else ''
     )
 
-    # --- Format & polish the cleaned Job Description ---
-    cleaned_jd = clean_job_description(job_description)
-    jd_snippet = cleaned_jd if cleaned_jd else (job_description.strip() if job_description and job_description != "nan" else "N/A")
+    # --- Summarize JD using AI instead of raw copy-paste ---
+    print(f"[JD] Summarizing job description with AI...")
+    jd_summary = summarize_jd_with_ai(job_description, target_role)
 
-    # Plain text email body
-    plain_body = f"""{greeting}
+    # --- Plain text email body (matches sample format exactly) ---
+    _recruiter_display = recruiter_name.strip() if recruiter_name and recruiter_name.strip().lower() not in ('nan', 'n/a', '', 'none', 'recruiter', 'linkedin recruiter') else 'Hiring Manager'
+    _phone = client_info.get('phone', '')
+    _linkedin = client_info.get('linkedin', '')
+    _rate = client_info.get('rate', 'Negotiable')
+    _relocation_val = 'Open for relocation' if str(client_info.get('relocation', 'Yes')).lower() in ('yes', 'true', '1', 'open') else 'No relocation'
 
-Hope you are doing well.
+    plain_body = f"""Dear {_recruiter_display},
 
-I came across your hiring post regarding the {target_role} position. {tech_hook}
+I came across your posting for a {target_role} position and am writing to express my strong interest. The role aligns closely with my background, and I would welcome the opportunity to be considered.
 
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-📌 Job Requirement Details:
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-{jd_snippet}
-{(chr(10) + '🔗 Original Post: ' + _valid_post_url) if _valid_post_url else ''}
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Please find my submission details below for your review:
 
-Candidate Profile:
-  • Name            : {candidate_name}
-  • Primary Role    : {target_role}
-  • Experience      : {client_info.get('experience', '7+ Years')}
-  • Work Auth       : {client_info.get('work_auth', 'C2C')}
-  • Location        : {client_info.get('location', 'Dallas, TX')} (Open to Relocation: {client_info.get('relocation', 'Yes')})
-  • Availability    : {client_info.get('availability', 'Immediate')}
+--- SUBMISSION DETAILS ---
+\u2022 Candidate Name: {candidate_name}
+\u2022 Applied Role: {target_role}
+\u2022 Total Experience: {client_info.get('experience', '4+ Years')}
+\u2022 Phone / Contact: {_phone}
+\u2022 Email Address: {candidate_email}
+\u2022 Current Location: {client_info.get('location', 'Dallas, TX')}
+\u2022 Relocation: {_relocation_val}
+\u2022 Work Authorization: {client_info.get('work_auth', 'C2C')}
+\u2022 Availability: {client_info.get('availability', 'Immediate')}
+\u2022 Rate / Compensation: {_rate}
+\u2022 LinkedIn Profile: {_linkedin}
 
-I have attached my updated, tailored resume for your review. Please let me know if we can schedule a brief call to discuss this opportunity.
+I have attached my updated resume for your review. Are you available for a brief call sometime this week to discuss this position? Thank you for your time and consideration; I look forward to hearing from you.
 
 Best regards,
 {candidate_name}
-Email: {candidate_email}
-LinkedIn: {client_info.get('linkedin', '')}
+Phone: {_phone} | Email: {candidate_email}
+LinkedIn: {_linkedin}
+
+-----------------------------------------
+Referenced Job Description / Snippet:
+{jd_summary}
+{(chr(10) + 'Role Reference:') if _valid_post_url else ''}
+{('- LinkedIn Post URL: ' + _valid_post_url) if _valid_post_url else ''}
+-----------------------------------------
 """
 
-    # HTML Email Body
-    post_link_html = (
-        f'<div class="post-link">🔗 <strong>LinkedIn Post:</strong> '
-        f'<a href="{_valid_post_url}" target="_blank">{_valid_post_url}</a></div>'
+    # --- HTML Email Body (styled to match the plain text structure) ---
+    _jd_html_summary = jd_summary.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('\n', '<br>')
+    _post_ref_html = (
+        f'<br><strong>Role Reference:</strong><br>'
+        f'LinkedIn Post URL: <a href="{_valid_post_url}" style="color:#2563EB;">{_valid_post_url}</a>'
         if _valid_post_url else ''
     )
-
-    # Polish JD: render line breaks as <br> tags in HTML
-    jd_html = jd_snippet.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('\n', '<br>')
+    _linkedin_url = _linkedin if _linkedin else '#'
 
     html_body = f"""<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
   <style>
-    body {{ font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.6; color: #2C3E50; max-width: 620px; margin: 0 auto; padding: 20px; }}
-    .header-bar {{ background: linear-gradient(135deg, #1F4E79, #2E86C1); color: #ffffff; padding: 18px 22px; border-radius: 8px 8px 0 0; }}
-    .header-bar h2 {{ margin: 0; font-size: 18px; font-weight: 700; letter-spacing: 0.3px; }}
-    .header-bar p {{ margin: 4px 0 0; font-size: 13px; opacity: 0.85; }}
-    .content {{ background: #FFFFFF; border: 1px solid #D9E2EC; padding: 24px; border-radius: 0 0 8px 8px; }}
-    .hook-box {{ background-color: #EBF8FF; border-left: 4px solid #3182CE; padding: 12px 16px; margin: 16px 0; font-style: italic; color: #2B6CB0; border-radius: 0 4px 4px 0; }}
-    .jd-section {{ margin: 18px 0; }}
-    .jd-title {{ font-weight: 700; font-size: 14px; color: #1F4E79; border-bottom: 2px solid #BEE3F8; padding-bottom: 4px; margin-bottom: 10px; }}
-    .jd-box {{ background-color: #F8FAFC; border: 1px solid #E2E8F0; padding: 14px 16px; border-radius: 6px; font-size: 13.5px; color: #2D3748; line-height: 1.75; }}
-    .post-link {{ font-size: 13px; margin: 10px 0 16px; }}
-    .post-link a {{ color: #2E86C1; }}
-    .details-table {{ width: 100%; border-collapse: collapse; margin: 18px 0; background: #ffffff; border-radius: 6px; overflow: hidden; border: 1px solid #E2E8F0; }}
-    .details-table td {{ padding: 10px 14px; font-size: 13.5px; border-bottom: 1px solid #EDF2F7; }}
-    .details-table td.label {{ font-weight: 600; color: #4A5568; width: 36%; background: #F7FAFC; }}
-    .avail {{ color: #276749; font-weight: 700; }}
-    .footer-sig {{ margin-top: 22px; padding-top: 14px; border-top: 1px solid #E2E8F0; font-size: 13px; color: #4A5568; }}
+    body {{ font-family: 'Segoe UI', Arial, sans-serif; font-size: 14px; line-height: 1.65; color: #1a1a1a; max-width: 620px; margin: 0 auto; padding: 24px; }}
+    p {{ margin: 0 0 12px; }}
+    .greeting {{ font-size: 14px; margin-bottom: 14px; }}
+    .submission-block {{ background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 6px; padding: 16px 20px; margin: 18px 0; }}
+    .submission-block h3 {{ margin: 0 0 12px; font-size: 13px; font-weight: 700; color: #374151; letter-spacing: 0.5px; text-transform: uppercase; border-bottom: 1px solid #e5e7eb; padding-bottom: 8px; }}
+    .submission-block table {{ width: 100%; border-collapse: collapse; }}
+    .submission-block td {{ padding: 5px 0; font-size: 13.5px; vertical-align: top; }}
+    .submission-block td.bullet {{ width: 18px; color: #6b7280; font-size: 12px; padding-top: 6px; }}
+    .submission-block td.field-label {{ font-weight: 600; color: #374151; width: 175px; }}
+    .submission-block td.field-value {{ color: #111827; }}
+    .cta {{ margin: 18px 0 6px; }}
+    .signature {{ margin-top: 20px; padding-top: 14px; border-top: 1px solid #e5e7eb; font-size: 13px; color: #374151; }}
+    .signature strong {{ display: block; margin-bottom: 4px; font-size: 14px; }}
+    .jd-footer {{ margin-top: 28px; padding: 14px 16px; background: #f3f4f6; border-left: 3px solid #9ca3af; border-radius: 4px; font-size: 12.5px; color: #6b7280; }}
+    .jd-footer strong {{ display: block; margin-bottom: 6px; color: #4b5563; }}
+    a {{ color: #2563EB; text-decoration: none; }}
   </style>
 </head>
 <body>
-  <div class="header-bar">
-    <h2>Candidate Submission: {target_role}</h2>
-    <p>Tailored outreach from {candidate_name}</p>
-  </div>
-  <div class="content">
-    <p>{greeting}</p>
-    <p>I hope this email finds you well. I came across your LinkedIn posting for the <strong>{target_role}</strong> position and wanted to share a strong candidate profile.</p>
+  <p class="greeting">Dear {_recruiter_display},</p>
 
-    <div class="hook-box">{tech_hook}</div>
+  <p>I came across your posting for a <strong>{target_role}</strong> position and am writing to express my strong interest. The role aligns closely with my background, and I would welcome the opportunity to be considered.</p>
 
-    <div class="jd-section">
-      <div class="jd-title">📌 Job Requirement / Position Details</div>
-      <div class="jd-box">{jd_html}</div>
-    </div>
+  <p>Please find my submission details below for your review:</p>
 
-    {post_link_html}
-
-    <table class="details-table">
-      <tr><td class="label">Candidate Name</td><td><strong>{candidate_name}</strong></td></tr>
-      <tr><td class="label">Primary Role</td><td>{target_role}</td></tr>
-      <tr><td class="label">Experience</td><td>{client_info.get('experience', '7+ Years')}</td></tr>
-      <tr><td class="label">Work Authorization</td><td><strong>{client_info.get('work_auth', 'C2C')}</strong></td></tr>
-      <tr><td class="label">Location / Relocation</td><td>{client_info.get('location', 'Dallas, TX')} &nbsp;(Open to Relocation: {client_info.get('relocation', 'Yes')})</td></tr>
-      <tr><td class="label">Availability</td><td><span class="avail">{client_info.get('availability', 'Immediate')}</span></td></tr>
+  <div class="submission-block">
+    <h3>&#x2014;&#x2014; Submission Details &#x2014;&#x2014;</h3>
+    <table>
+      <tr><td class="bullet">&#x2022;</td><td class="field-label">Candidate Name:</td><td class="field-value"><strong>{candidate_name}</strong></td></tr>
+      <tr><td class="bullet">&#x2022;</td><td class="field-label">Applied Role:</td><td class="field-value">{target_role}</td></tr>
+      <tr><td class="bullet">&#x2022;</td><td class="field-label">Total Experience:</td><td class="field-value">{client_info.get('experience', '4+ Years')}</td></tr>
+      <tr><td class="bullet">&#x2022;</td><td class="field-label">Phone / Contact:</td><td class="field-value">{_phone}</td></tr>
+      <tr><td class="bullet">&#x2022;</td><td class="field-label">Email Address:</td><td class="field-value"><a href="mailto:{candidate_email}">{candidate_email}</a></td></tr>
+      <tr><td class="bullet">&#x2022;</td><td class="field-label">Current Location:</td><td class="field-value">{client_info.get('location', 'Dallas, TX')}</td></tr>
+      <tr><td class="bullet">&#x2022;</td><td class="field-label">Relocation:</td><td class="field-value">{_relocation_val}</td></tr>
+      <tr><td class="bullet">&#x2022;</td><td class="field-label">Work Authorization:</td><td class="field-value"><strong>{client_info.get('work_auth', 'C2C')}</strong></td></tr>
+      <tr><td class="bullet">&#x2022;</td><td class="field-label">Availability:</td><td class="field-value" style="color:#15803d;font-weight:600;">{client_info.get('availability', 'Immediate')}</td></tr>
+      <tr><td class="bullet">&#x2022;</td><td class="field-label">Rate / Compensation:</td><td class="field-value">{_rate}</td></tr>
+      <tr><td class="bullet">&#x2022;</td><td class="field-label">LinkedIn Profile:</td><td class="field-value"><a href="{_linkedin_url}">{_linkedin if _linkedin else 'View Profile'}</a></td></tr>
     </table>
+  </div>
 
-    <p>I have attached the updated resume tailored specifically for this role. I would welcome a brief conversation to discuss how this candidate's background aligns with your project goals.</p>
+  <p class="cta">I have attached my updated resume for your review. Are you available for a brief call sometime this week to discuss this position? Thank you for your time and consideration; I look forward to hearing from you.</p>
 
-    <div class="footer-sig">
-      <strong>{candidate_name}</strong><br>
-      Email: <a href="mailto:{candidate_email}">{candidate_email}</a><br>
-      LinkedIn: <a href="{client_info.get('linkedin', '#')}">{client_info.get('linkedin', 'View Profile')}</a>
-    </div>
+  <div class="signature">
+    <strong>{candidate_name}</strong>
+    Phone: {_phone} &nbsp;|&nbsp; Email: <a href="mailto:{candidate_email}">{candidate_email}</a><br>
+    LinkedIn: <a href="{_linkedin_url}">{_linkedin if _linkedin else 'View Profile'}</a>
+  </div>
+
+  <div class="jd-footer">
+    <strong>Referenced Job Description / Snippet:</strong>
+    {_jd_html_summary}
+    {_post_ref_html}
   </div>
 </body>
 </html>

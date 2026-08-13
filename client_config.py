@@ -58,6 +58,7 @@ CLIENTS = {
         "work_auth": "C2C / US Citizen / Green Card / H1B",
         "availability": "Immediate",
         "experience": "7+ Years",
+        "rate": "Negotiable",
         "primary_role_key": "java_developer",
         "resume_path": "clients/default_resume.docx"
     }
