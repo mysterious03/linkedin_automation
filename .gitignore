@@ -1,0 +1,53 @@
+﻿# Environment variables & API keys
+.env
+*.env
+
+# Session cookies & browser storage
+session/*
+!session/.gitkeep
+storage_state.json
+
+# Scratch temporary files
+scratch/
+
+# Client candidate resumes & sensitive documents
+clients/*.docx
+clients/*.pdf
+
+# Generated reports, outputs & logs
+output/*
+!output/.gitkeep
+logs/*
+!logs/.gitkeep
+
+# Python virtual environment & cache
+venv/
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Data files (auto-generated - may contain PII)
+data/*.csv
+data/*.db
+resumes/*
+!resumes/.gitkeep
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Temp Word lock files
+~$*.docx
+~$*.doc
+
+# Test artifacts
+test_*.html
